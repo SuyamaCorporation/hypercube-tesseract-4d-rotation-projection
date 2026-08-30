@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>超立方体（テセラクト）4次元回転 投影ビジュア</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-950 text-white min-h-screen flex flex-col items-center p-4">
+<h1 class="text-2xl font-bold mb-2 mt-4">超立方体（テセラクト）4次元回転</h1>
+<p class="text-gray-400 text-sm mb-4">4次元超立方体を3次元→2次元に投影しながら回転させます。</p>
+
+<div class="flex flex-col md:flex-row gap-6 items-start justify-center w-full max-w-3xl">
+  <div class="flex flex-col gap-4 bg-gray-800 rounded-xl p-5 min-w-52">
+    <div>
+      <label class="block text-sm text-gray-300 mb-1" for="slider-speed">回転速度 = <span id="val-speed" class="text-yellow-300 font-mono">1.0</span></label>
+      <input id="slider-speed" type="range" min="1" max="50" value="10" class="w-full accent-yellow-400"
+        aria-label="回転速度">
+    </div>
+    <div>
+      <label class="block text-sm text-gray-300 mb-1">回転平面</label>
+      <div class="grid grid-cols-2 gap-1 text-xs">
+        <label class="flex items-center gap-1 cursor-pointer">
+          <input type="checkbox" id="rot-xw" checked class="accent-yellow-400"> XW平面
+        </label>
+        <label class="flex items-center gap-1 cursor-pointer">
+          <input type="checkbox" id="rot-yw" checked class="accent-blue-400"> YW平面
+        </label>
+        <label class="flex items-center gap-1 cursor-pointer">
+          <input type="checkbox" id="rot-xy" class="accent-green-400"> XY平面
+        </label>
+        <label class="flex items-center gap-1 cursor-pointer">
+          <input type="checkbox" id="rot-zw" class="accent-pink-400"> ZW平面
+        </label>
+      </div>
+    </div>
+    <div>
+      <label class="block text-sm text-gray-300 mb-1" for="slider-fov3d">3D視野 = <span id="val-fov3d" class="text-green-300 font-mono">3.0</span></label>
+      <input id="slider-fov3d" type="range" min="10" max="80" value="30" class="w-full accent-green-400"
+        aria-label="3D透視投影の距離">
+    </div>
+    <div>
+      <label class="block text-sm text-gray-300 mb-1" for="slider-fov4d">4D視野 = <span id="val-fov4d" class="text-pink-300 font-mono">3.0</span></label>
+      <input id="slider-fov4d" type="range" min="10" max="80" value="30" class="w-full accent-pink-400"
+        aria-label="4D→3D投影の距離">
+    </div>
+    <button id="btn-pause" class="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-3 rounded"
+      aria-label="アニメーション一時停止・再開">
+      Pause
+    </button>
+    <div class="text-xs text-gray-400 mt-1 space-y-1">
+      <div>頂点: 16個</div>
+      <div>辺: 32本</div>
+    </div>
+  </div>
+
+  <canvas id="canvas" width="500" height="500"
+    class="rounded-lg border border-gray-700 w-full max-w-md bg-gray-950"
+    role="img" aria-label="テセラクト4次元回転のCanvas描画"></canvas>
+</div>
+
+<script>
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const SIZE = 500;
+  const CX = SIZE / 2, CY = SIZE / 2;
+
+  let speed = 1.0, fov3d = 3.0, fov4d = 3.0;
+  let paused = false, angle = 0;
+  let rotXW = true, rotYW = true, rotXY = false, rotZW = false;
+
+  // 16頂点の4D座標 (±1, ±1, ±1, ±1)
+  const vertices4D = [];
+  for (let x = -1; x <= 1; x += 2)
+    for (let y = -1; y <= 1; y += 2)
+      for (let z = -1; z <= 1; z += 2)
+        for (let w = -1; w <= 1; w += 2)
+          vertices4D.push([x, y, z, w]);
+
+  // 辺のリスト: 1ビットだけ異なる頂点ペアを接続
+  const edges = [];
+  for (let i = 0; i < 16; i++) {
+    for (let j = i + 1; j < 16; j++) {
+      let diff = 0;
+      for (let k = 0; k < 4; k++) if (vertices4D[i][k] !== vertices4D[j][k]) diff++;
+      if (diff === 1) edges.push([i, j]);
+    }
+  }
+
+  function rotate4D(v, a, plane) {
+    const [x, y, z, w] = v;
+    const c = Math.cos(a), s = Math.sin(a);
+    switch (plane) {
+      case 'XW': return [x * c - w * s, y, z, x * s + w * c];
+      case 'YW': return [x, y * c - w * s, z, y * s + w * c];
+      case 'XY': return [x * c - y * s, x * s + y * c, z, w];
+      case 'ZW': return [x, y, z * c - w * s, z * s + w * c];
+    }
+    return v;
+  }
+
+  function project4Dto3D(v) {
+    const [x, y, z, w] = v;
+    const scale = fov4d / (fov4d + w);
+    return [x * scale, y * scale, z * scale];
+  }
+
+  function project3Dto2D(v3) {
+    const [x, y, z] = v3;
+    const scale = fov3d / (fov3d + z);
+    return [x * scale * 100 + CX, y * scale * 100 + CY];
+  }
+
+  function draw() {
+    ctx.fillStyle = 'rgba(3, 7, 18, 0.3)';
+    ctx.fillRect(0, 0, SIZE, SIZE);
+
+    // 回転を適用
+    let verts = vertices4D.map(v => [...v]);
+    if (rotXW) verts = verts.map(v => rotate4D(v, angle, 'XW'));
+    if (rotYW) verts = verts.map(v => rotate4D(v, angle * 0.7, 'YW'));
+    if (rotXY) verts = verts.map(v => rotate4D(v, angle * 0.5, 'XY'));
+    if (rotZW) verts = verts.map(v => rotate4D(v, angle * 0.3, 'ZW'));
+
+    // 4D→3D→2D投影
+    const pts3D = verts.map(project4Dto3D);
+    const pts2D = pts3D.map(project3Dto2D);
+
+    // 辺を描画（wに応じた色）
+    edges.forEach(([i, j]) => {
+      const w = (verts[i][3] + verts[j][3]) / 2;
+      const t = (w + 1) / 2;  // 0..1
+      const r = Math.floor(30 + t * 200);
+      const g = Math.floor(100 + (1 - t) * 150);
+      const b = Math.floor(255 - t * 100);
+      ctx.beginPath();
+      ctx.moveTo(pts2D[i][0], pts2D[i][1]);
+      ctx.lineTo(pts2D[j][0], pts2D[j][1]);
+      ctx.strokeStyle = `rgb(${r},${g},${b})`;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+
+    // 頂点を描画
+    pts2D.forEach(([x, y], i) => {
+      const w = verts[i][3];
+      const t = (w + 1) / 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = `hsl(${t * 200 + 180}, 80%, 70%)`;
+      ctx.fill();
+    });
+  }
+
+  function loop() {
+    if (!paused) {
+      angle += (speed * 0.005);
+      draw();
+    }
+    requestAnimationFrame(loop);
+  }
+
+  document.getElementById('slider-speed').addEventListener('input', (e) => {
+    speed = parseInt(e.target.value) / 10;
+    document.getElementById('val-speed').textContent = speed.toFixed(1);
+  });
+  document.getElementById('slider-fov3d').addEventListener('input', (e) => {
+    fov3d = parseInt(e.target.value) / 10;
+    document.getElementById('val-fov3d').textContent = fov3d.toFixed(1);
+  });
+  document.getElementById('slider-fov4d').addEventListener('input', (e) => {
+    fov4d = parseInt(e.target.value) / 10;
+    document.getElementById('val-fov4d').textContent = fov4d.toFixed(1);
+  });
+  document.getElementById('btn-pause').addEventListener('click', () => {
+    paused = !paused;
+    document.getElementById('btn-pause').textContent = paused ? 'Resume' : 'Pause';
+  });
+  document.getElementById('rot-xw').addEventListener('change', (e) => { rotXW = e.target.checked; });
+  document.getElementById('rot-yw').addEventListener('change', (e) => { rotYW = e.target.checked; });
+  document.getElementById('rot-xy').addEventListener('change', (e) => { rotXY = e.target.checked; });
+  document.getElementById('rot-zw').addEventListener('change', (e) => { rotZW = e.target.checked; });
+
+  loop();
+</script>
+</body>
+</html>
